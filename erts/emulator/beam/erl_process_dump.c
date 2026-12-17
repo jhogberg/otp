@@ -719,19 +719,45 @@ heap_dump(fmtfn_t to, void *to_arg, Eterm x)
 static void dump_native_record(fmtfn_t to, void *to_arg,
                                const ErtsRecordInstance *instance)
 {
-    Uint i, field_count;
-    
+    const ErtsRecordDefinition *definition;
+    Eterm *field_order;
+    Uint field_count;
+
+    definition = (ErtsRecordDefinition*)tuple_val(instance->record_definition);
+    field_order = tuple_val(definition->field_order);
     field_count = RECORD_INST_FIELD_COUNT(instance);
-    
-    erts_print(to, to_arg, "R" ETERM_FMT ":", field_count);
-    dump_element(to, to_arg, instance->record_definition);
-    erts_putc(to, to_arg, ':');
-    for (i = 0; i < field_count; i++) {
-        if (i > 0) {
+
+    erts_print(to, to_arg,
+               "Rn" PTR_FMT ":",
+               field_count);
+
+    dump_element(to, to_arg, definition->module);
+    erts_putc(to, to_arg, ',');
+    dump_element(to, to_arg, definition->name);
+    erts_putc(to, to_arg, ',');
+    dump_element(to, to_arg, definition->is_exported);
+
+    erts_putc(to, to_arg, '|');
+    for (Uint i = 1; i <= field_count; i++) {
+        Uint index = unsigned_val(field_order[i]);
+
+        dump_element(to, to_arg, definition->keys[index]);
+
+        if (i < field_count) {
             erts_putc(to, to_arg, ',');
         }
-        dump_element(to, to_arg, instance->values[i]);
     }
+
+    erts_putc(to, to_arg, '|');
+    for (Uint i = 1; i <= field_count; i++) {
+        Uint index = unsigned_val(field_order[i]);
+
+        dump_element(to, to_arg, instance->values[index]);
+        if (i < field_count) {
+            erts_putc(to, to_arg, ',');
+        }
+    }
+
     erts_putc(to, to_arg, '\n');
 }
 

@@ -2863,9 +2863,11 @@ parse_heap_term([$l|Line0], Addr, DecodeOpts, D0) ->	%Cons cell.
     Term = [H|T],
     D = gb_trees:insert(Addr, Term, D2),
     {Term,Line,D};
-parse_heap_term([$t|Line0], Addr, DecodeOpts, D) ->	%Tuple
-    {N,":"++Line} = get_hex(Line0),
-    parse_tuple(N, Line, Addr, DecodeOpts, D, []);
+parse_heap_term([$t|Line0], Addr, DecodeOpts, D0) ->	%Tuple
+    {N,":"++Line1} = get_hex(Line0),
+    {Term, Line, D1} = parse_tuple(N, Line1, DecodeOpts, D0),
+    D = gb_trees:insert(Addr, Term, D1),
+    {Term,Line,D};
 parse_heap_term([$F|Line0], Addr, _DecodeOpts, D0) ->	%Float
     {N,":"++Line1} = get_hex(Line0),
     {Chars,Line} = get_chars(N, Line1),
@@ -2935,10 +2937,10 @@ parse_heap_term("Mf"++Line0, Addr, DecodeOpts, D0) -> %Flatmap.
     {Size,":"++Line1} = get_hex(Line0),
     case parse_term(Line1, DecodeOpts, D0) of
         {Keys,":"++Line2,D1} when is_tuple(Keys) ->
-            {Values,Line,D2} = parse_tuple(Size, Line2, Addr,DecodeOpts, D1, []),
+            {Values,Line,D2} = parse_tuple(Size, Line2, DecodeOpts, D1),
             Pairs = zip_tuples(tuple_size(Keys), Keys, Values, []),
             Map = maps:from_list(Pairs),
-            D = gb_trees:update(Addr, Map, D2),
+            D = gb_trees:insert(Addr, Map, D2),
             {Map,Line,D};
         {Incomplete,_Line,D1} ->
             D = gb_trees:insert(Addr, Incomplete, D1),
@@ -2947,31 +2949,52 @@ parse_heap_term("Mf"++Line0, Addr, DecodeOpts, D0) -> %Flatmap.
 parse_heap_term("Mh"++Line0, Addr, DecodeOpts, D0) -> %Head node in a hashmap.
     {MapSize,":"++Line1} = get_hex(Line0),
     {N,":"++Line2} = get_hex(Line1),
-    {Nodes,Line,D1} = parse_tuple(N, Line2, Addr, DecodeOpts, D0, []),
+    {Nodes,Line,D1} = parse_tuple(N, Line2, DecodeOpts, D0),
     Map = maps:from_list(flatten_hashmap_nodes(Nodes)),
     MapSize = maps:size(Map),                   %Assertion.
-    D = gb_trees:update(Addr, Map, D1),
+    D = gb_trees:insert(Addr, Map, D1),
     {Map,Line,D};
-parse_heap_term("Mn"++Line0, Addr, DecodeOpts, D) -> %Interior node in a hashmap.
-    {N,":"++Line} = get_hex(Line0),
-    parse_tuple(N, Line, Addr, DecodeOpts, D, []);
+parse_heap_term("Mn"++Line0, Addr, DecodeOpts, D0) -> %Interior node in a hashmap.
+    {N,":"++Line1} = get_hex(Line0),
+    {Term, Line, D1} = parse_tuple(N, Line1, DecodeOpts, D0),
+    D = gb_trees:insert(Addr, Term, D1),
+    {Term, Line, D};
 parse_heap_term("Rf"++Line0, Addr, _DecodeOpts, D0) -> %Fun reference
     {N,[]} = get_hex(Line0),
     Term = {'#CDVFRef', N},
     D = gb_trees:insert(Addr, Term, D0),
-    {Term,[],D}.
+    {Term, [], D};
+parse_heap_term("Rn"++Line0, Addr, DecodeOpts, D0) -> %Native record
+    {FieldCount,":"++Line1} = get_hex(Line0),
 
-parse_tuple(0, Line, Addr, _, D0, Acc) ->
-    Tuple = list_to_tuple(lists:reverse(Acc)),
-    D = gb_trees:insert(Addr, Tuple, D0),
-    {Tuple,Line,D};
-parse_tuple(N, Line0, Addr, DecodeOpts, D0, Acc) ->
-    case parse_term(Line0, DecodeOpts, D0) of
-	{Term,[$,|Line],D} when N > 1 ->
-	    parse_tuple(N-1, Line, Addr, DecodeOpts, D, [Term|Acc]);
-	{Term,Line,D}->
-	    parse_tuple(N-1, Line, Addr, DecodeOpts, D, [Term|Acc])
-    end.
+    {Module,","++Line2,D1} = parse_term(Line1, DecodeOpts, D0),
+    {Name,","++Line3,D2} = parse_term(Line2, DecodeOpts, D1),
+    {Exported,"|"++Line4,D3} = parse_term(Line3, DecodeOpts, D2),
+
+    {Keys, "|"++Line5, D4} =
+        parse_values(FieldCount, Line4, DecodeOpts, D3, []),
+    {Values, [], D5} =
+        parse_values(FieldCount, Line5, DecodeOpts, D4, []),
+
+    Fields = [{Key, Value} || Key <- Keys && Value <- Values],
+
+    Term = records:create(Module, Name, Fields, #{ is_exported => Exported }),
+    D = gb_trees:insert(Addr, Term, D5),
+
+    {Term, [], D}.
+
+parse_tuple(N, Line0, DecodeOpts, D0) ->
+    {Values, Line, D} = parse_values(N, Line0, DecodeOpts, D0, []),
+    {list_to_tuple(Values), Line, D}.
+
+parse_values(0, Line, _DecodeOpts, D, []) ->
+    {[], Line, D};
+parse_values(1, Line0, DecodeOpts, D0, Acc) ->
+    {Term, Line, D} = parse_term(Line0, DecodeOpts, D0),
+    {lists:reverse([Term | Acc]), Line, D};
+parse_values(N, Line0, DecodeOpts, D0, Acc) when N > 1 ->
+    {Term, [$,|Line], D} = parse_term(Line0, DecodeOpts, D0),
+    parse_values(N - 1, Line, DecodeOpts, D, [Term | Acc]).
 
 zip_tuples(0, _T1, _T2, Acc) ->
     Acc;
